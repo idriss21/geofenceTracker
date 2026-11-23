@@ -1,0 +1,79 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: geofence-backend
+  mvc:
+    throw-exception-if-no-handler-found: true
+  web:
+    resources:
+      add-mappings: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operationsSorter: method
+
+geofence:
+  users-file: ${USERS_FILE:classpath:dev-users.json}
+  zones-file: ${ZONES_FILE:classpath:zones.geojson}
+  security:
+    # Dev-only toggle: false disables the Spring Security RBAC filter chain
+    # (all endpoints public, no JWT, ownership-aware actions run as a dev
+    # principal, and login skips credential validation). Default true.
+    # For local dev, activate the `dev` profile (SPRING_PROFILES_ACTIVE=dev)
+    # this file. Never set to false in production.
+    enabled: ${SECURITY_ENABLED:true}
+  jwt:
+    secret-file: ${JWT_SECRET_FILE:}
+    ttl-seconds: 3600
+
+logging:
+  level:
+    geofence: INFO
+
+# ---------------------------------------------------------------------------
+# Persistence profile — activate with SPRING_PROFILES_ACTIVE=persistence.
+#
+# Wires the PostgreSQL datasource and Flyway. The default profile (no DB) keeps
+# the in-memory stores so the runnable skeleton and the non-persistence tests
+# need no database. With this profile active, DB/JDBC/Flyway autoconfiguration
+# is re-imported by geofence.config.PersistenceConfig and the JDBC-backed
+# stores (geofence.store.jdbc.*) replace the in-memory ones, enforcing R1/R2/R3
+# at the database level.
+# ---------------------------------------------------------------------------
+---
+spring:
+  config:
+    activate:
+      on-profile: persistence
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/geofence}
+    username: ${DB_USER:geofence}
+    password: ${DB_PASSWORD:geofence}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      # Two instances share one PostgreSQL (~20 connections each); keep the pool
+      # bounded so the combined load stays under PostgreSQL max_connections.
+      maximum-pool-size: 20
+      minimum-idle: 2
+      pool-name: geofence-hikari
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # A 1.0.0 instance can restart against a DB that already has a newer
+    # migration (forward-only, never edit an applied migration).
+    ignore-migration-patterns: "*:future"
+    baseline-on-migrate: false

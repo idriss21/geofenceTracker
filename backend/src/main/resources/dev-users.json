@@ -1,0 +1,112 @@
+[
+  {
+    "username": "feed",
+    "role": "INGEST",
+    "password": "5gRswt3LrrxeRj0l"
+  },
+  {
+    "username": "sup01",
+    "role": "SUPERVISOR",
+    "password": "8oC7ji2M0xWZhW6h"
+  },
+  {
+    "username": "op01",
+    "role": "OPERATOR",
+    "password": "G8uy9Lg5oBlC4Gk3"
+  },
+  {
+    "username": "op02",
+    "role": "OPERATOR",
+    "password": "K9UFiuen8p92w08w"
+  },
+  {
+    "username": "op03",
+    "role": "OPERATOR",
+    "password": "bIy7S7oOj64Ulwxf"
+  },
+  {
+    "username": "op04",
+    "role": "OPERATOR",
+    "password": "rHcHLlI9r146zonp"
+  },
+  {
+    "username": "op05",
+    "role": "OPERATOR",
+    "password": "RPKJw8CrLD6kb6Yz"
+  },
+  {
+    "username": "op06",
+    "role": "OPERATOR",
+    "password": "hjA0jWovX0BgYItk"
+  },
+  {
+    "username": "op07",
+    "role": "OPERATOR",
+    "password": "2dwQlKcJxYxXDtuZ"
+  },
+  {
+    "username": "op08",
+    "role": "OPERATOR",
+    "password": "oppP7bYUrA589Z7d"
+  },
+  {
+    "username": "op09",
+    "role": "OPERATOR",
+    "password": "09hw7OhG84iR8drA"
+  },
+  {
+    "username": "op10",
+    "role": "OPERATOR",
+    "password": "KCHqlfPKSk7U7s7q"
+  },
+  {
+    "username": "op11",
+    "role": "OPERATOR",
+    "password": "VU7TCzj5Avq34vUg"
+  },
+  {
+    "username": "op12",
+    "role": "OPERATOR",
+    "password": "aPgVLP5c6egSec_F"
+  },
+  {
+    "username": "op13",
+    "role": "OPERATOR",
+    "password": "lar3RWwN2hQBl_dY"
+  },
+  {
+    "username": "op14",
+    "role": "OPERATOR",
+    "password": "HvRJx0Q2l1pRDNK3"
+  },
+  {
+    "username": "op15",
+    "role": "OPERATOR",
+    "password": "gD51VnTYtTpDa0_L"
+  },
+  {
+    "username": "op16",
+    "role": "OPERATOR",
+    "password": "iyKf7edyxqRh34rz"
+  },
+  {
+    "username": "op17",
+    "role": "OPERATOR",
+    "password": "qo5qszjNgnvxbKs6"
+  },
+  {
+    "username": "op18",
+    "role": "OPERATOR",
+    "password": "ZNYExPgv7Z1M9VyY"
+  },
+  {
+    "username": "op19",
+    "role": "OPERATOR",
+    "password": "lYO1vPqQRqnZyHsQ"
+  },
+  {
+    "username": "op20",
+    "role": "OPERATOR",
+    "password": "IvX9iG_KRuY-_7yn"
+  }
+]

@@ -1,0 +1,7 @@
+/.idea/
+/backup/
+/candidate-pack/
+/docs/
+/agent_prompt_geofence_system.md
+/backend/build/
+/backend/.gradle/
