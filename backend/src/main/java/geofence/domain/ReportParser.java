@@ -52,7 +52,7 @@ public final class ReportParser {
     public static Outcome parse(String line, ObjectMapper mapper) {
         try (JsonParser p = mapper.createParser(line)) {
             if (p.nextToken() != JsonToken.START_OBJECT) {
-                return Outcome.reject("INVALID_JSON", null);
+                return Outcome.reject("MALFORMED_JSON", null);
             }
 
             ParsedFields f = readFields(p);
@@ -118,7 +118,7 @@ public final class ReportParser {
         if (!Double.isFinite(f.lat) || !Double.isFinite(f.lon)
                 || f.lat < -90 || f.lat > 90
                 || f.lon < -180 || f.lon > 180)
-            return Outcome.reject("INVALID_FIELD", "coordinates");
+            return Outcome.reject("INVALID_COORDINATE", "coordinates");
 
         if (f.headingDeg != null &&
                 (!Double.isFinite(f.headingDeg)

@@ -9,7 +9,7 @@ WHERE table_name = 'reports' AND column_name = 'source_type';
 
 SELECT tgname, tgenabled
 FROM pg_trigger
-WHERE tgname = 'reports_set_source_type_bi';
+WHERE tgname = 'reports_before_insert_source_type';
 
 \echo ''
 \echo '== Step 2: instances on 1.1.0 (cross-check with: docker compose ps) =='
