@@ -79,6 +79,13 @@ class AssetTests {
                 + "\",\"observedAt\":\"" + observedAt + "\",\"lat\":" + lat + ",\"lon\":" + lon + "}";
     }
 
+    /** One report line that also carries a {@code source} (for CR-1 source-type tests). */
+    private String line(String reportId, String assetId, String observedAt, double lat, double lon, String source) {
+        return "{\"reportId\":\"" + reportId + "\",\"assetId\":\"" + assetId
+                + "\",\"observedAt\":\"" + observedAt + "\",\"lat\":" + lat + ",\"lon\":" + lon
+                + ",\"source\":\"" + source + "\"}";
+    }
+
     private JsonNode getJson(String token, String path) throws Exception {
         MvcResult r = mvc.perform(get(path).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andReturn();
@@ -265,6 +272,75 @@ class AssetTests {
     void track_invalidLimit_is400() throws Exception {
         String op = login("op01", "G8uy9Lg5oBlC4Gk3");
         mvc.perform(get("/api/v1/assets/ASSET-TRK/track?limit=0").header("Authorization", "Bearer " + op))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    // ---- track: sourceType (CR-1, 1.1.0) ---------------------------------
+
+    @Test
+    void track_carriesSourceType_derivedFromSource() throws Exception {
+        String ingest = login("feed", "5gRswt3LrrxeRj0l");
+        String op = login("op01", "G8uy9Lg5oBlC4Gk3");
+        ingest(ingest,
+                line("st1", "ASSET-ST", T0, 0, 0, "SAT-IRIDIUM-1"),
+                line("st2", "ASSET-ST", T1, 0, 0, "GND-RADAR-7"),
+                line("st3", "ASSET-ST", T2, 0, 0, "MOB-APP-2"),
+                line("st4", "ASSET-ST", T3, 0, 0, "WIDGET"),
+                line("st5", "ASSET-ST", T0, 0, 0)); // no source -> UNKNOWN
+
+        JsonNode items = getJson(op, "/api/v1/assets/ASSET-ST/track").get("items");
+        assertThat(items).hasSize(5);
+        // oldest first by observedAt (T0 ties ordered s1 before s5 by stable sort)
+        assertThat(items.get(0).get("sourceType").asText()).isEqualTo("SATELLITE");
+        assertThat(items.get(1).get("sourceType").asText()).isEqualTo("UNKNOWN");   // no source
+        assertThat(items.get(2).get("sourceType").asText()).isEqualTo("GROUND");
+        assertThat(items.get(3).get("sourceType").asText()).isEqualTo("MOBILE");
+        assertThat(items.get(4).get("sourceType").asText()).isEqualTo("UNKNOWN");    // WIDGET
+
+        // the current position (newest observedAt = T3 = WIDGET) also carries sourceType
+        JsonNode one = getJson(op, "/api/v1/assets/ASSET-ST");
+        assertThat(one.get("sourceType").asText()).isEqualTo("UNKNOWN");
+    }
+
+    @Test
+    void track_sourceTypeFilter_returnsOnlyMatching() throws Exception {
+        String ingest = login("feed", "5gRswt3LrrxeRj0l");
+        String op = login("op01", "G8uy9Lg5oBlC4Gk3");
+        ingest(ingest,
+                line("fl1", "ASSET-FLT", T0, 0, 0, "SAT-1"),
+                line("fl2", "ASSET-FLT", T1, 0, 0, "SAT-2"),
+                line("fl3", "ASSET-FLT", T2, 0, 0, "GND-1"),
+                line("fl4", "ASSET-FLT", T3, 0, 0, "MOB-1"));
+
+        JsonNode sat = getJson(op, "/api/v1/assets/ASSET-FLT/track?sourceType=SATELLITE").get("items");
+        assertThat(sat).hasSize(2);
+        assertThat(sat.get(0).get("sourceType").asText()).isEqualTo("SATELLITE");
+        assertThat(sat.get(1).get("sourceType").asText()).isEqualTo("SATELLITE");
+
+        JsonNode gnd = getJson(op, "/api/v1/assets/ASSET-FLT/track?sourceType=GROUND").get("items");
+        assertThat(gnd).hasSize(1);
+        assertThat(gnd.get(0).get("sourceType").asText()).isEqualTo("GROUND");
+
+        JsonNode mob = getJson(op, "/api/v1/assets/ASSET-FLT/track?sourceType=MOBILE").get("items");
+        assertThat(mob).hasSize(1);
+        assertThat(mob.get(0).get("sourceType").asText()).isEqualTo("MOBILE");
+
+        // none of fl1..fl4 are UNKNOWN
+        JsonNode unk = getJson(op, "/api/v1/assets/ASSET-FLT/track?sourceType=UNKNOWN").get("items");
+        assertThat(unk).hasSize(0);
+    }
+
+    @Test
+    void track_invalidSourceType_is400() throws Exception {
+        String op = login("op01", "G8uy9Lg5oBlC4Gk3");
+        mvc.perform(get("/api/v1/assets/ASSET-TRK/track?sourceType=BLIMP")
+                        .header("Authorization", "Bearer " + op))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        // enum names are upper-case; a lower-case value is rejected too
+        mvc.perform(get("/api/v1/assets/ASSET-TRK/track?sourceType=satellite")
+                        .header("Authorization", "Bearer " + op))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }

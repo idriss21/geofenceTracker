@@ -3,6 +3,7 @@ package geofence.api;
 import geofence.api.error.ProblemCode;
 import geofence.api.error.ProblemException;
 import geofence.domain.AssetPosition;
+import geofence.domain.SourceType;
 import geofence.domain.TrackPoint;
 import geofence.service.AssetService;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -26,9 +27,10 @@ import java.util.Map;
  *       1000, max 5000). When {@code minLon > maxLon} the box crosses the
  *       ±180° meridian.</li>
  *   <li>{@code GET /api/v1/assets/{assetId}} → one current position or 404.</li>
- *   <li>{@code GET /api/v1/assets/{assetId}/track?from=&to=&limit=}
+ *   <li>{@code GET /api/v1/assets/{assetId}/track?from=&to=&sourceType=&limit=}
  *       → {@code {items, truncated}}, oldest first (default limit 500, max
- *       5000).</li>
+ *       5000). {@code sourceType} (CR-1, 1.1.0) optionally filters by the
+ *       derived source type; an unknown value returns {@code 400}.</li>
  * </ul>
  *
  * <p>Malformed {@code bbox}, {@code from}/{@code to} timestamps, or a
@@ -68,11 +70,14 @@ public class AssetController {
             @PathVariable String assetId,
             @RequestParam(name = "from", required = false) String from,
             @RequestParam(name = "to", required = false) String to,
+            @RequestParam(name = "sourceType", required = false) String sourceType,
             @RequestParam(name = "limit", required = false) String limit) {
         Instant fromInstant = parseInstant(from, "from");
         Instant toInstant = parseInstant(to, "to");
+        SourceType sourceTypeEnum = parseSourceType(sourceType);
         int lim = parseLimit(limit, AssetService.DEFAULT_TRACK_LIMIT, AssetService.MAX_TRACK_LIMIT);
-        AssetService.Page<TrackPoint> page = assetService.track(assetId, fromInstant, toInstant, lim);
+        AssetService.Page<TrackPoint> page =
+                assetService.track(assetId, fromInstant, toInstant, sourceTypeEnum, lim);
         return Map.of("items", page.items(), "truncated", page.truncated());
     }
 
@@ -138,6 +143,18 @@ public class AssetController {
         } catch (DateTimeParseException e) {
             throw new ProblemException(ProblemCode.VALIDATION_FAILED,
                     field + " must be an ISO-8601 instant");
+        }
+    }
+
+    private SourceType parseSourceType(String s) {
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        try {
+            return SourceType.valueOf(s);
+        } catch (IllegalArgumentException e) {
+            throw new ProblemException(ProblemCode.VALIDATION_FAILED,
+                    "sourceType must be one of SATELLITE, GROUND, MOBILE, UNKNOWN");
         }
     }
 }

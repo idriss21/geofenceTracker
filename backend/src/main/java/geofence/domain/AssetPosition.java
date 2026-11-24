@@ -15,5 +15,6 @@ public record AssetPosition(
         String kind,
         Double speedKn,
         Double headingDeg,
-        String source) {
+        String source,
+        SourceType sourceType) {
 }

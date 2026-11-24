@@ -12,5 +12,6 @@ public record TrackPoint(
         Instant observedAt,
         double lat,
         double lon,
-        String source) {
+        String source,
+        SourceType sourceType) {
 }

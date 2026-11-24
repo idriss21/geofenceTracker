@@ -1,6 +1,7 @@
 package geofence.service;
 
 import geofence.domain.AssetPosition;
+import geofence.domain.SourceType;
 import geofence.domain.TrackPoint;
 import geofence.store.AssetStore;
 import org.springframework.stereotype.Service;
@@ -103,14 +104,22 @@ public class AssetService {
      * <p>Track points are appended in arrival order, which is not necessarily
      * {@code observedAt} order (late reports append without moving the current
      * position — R2), so the result is sorted by {@code observedAt}.
+     *
+     * @param sourceType optional CR-1 filter: when non-null, only points whose
+     *                   {@code sourceType} matches are returned (the derivation
+     *                   is already on every {@link TrackPoint}).
      */
-    public Page<TrackPoint> track(String assetId, Instant from, Instant to, int limit) {
+    public Page<TrackPoint> track(String assetId, Instant from, Instant to,
+                                  SourceType sourceType, int limit) {
         List<TrackPoint> matched = new ArrayList<>();
         for (TrackPoint p : assetStore.track(assetId)) {
             if (from != null && p.observedAt().isBefore(from)) {
                 continue;
             }
             if (to != null && p.observedAt().isAfter(to)) {
+                continue;
+            }
+            if (sourceType != null && p.sourceType() != sourceType) {
                 continue;
             }
             matched.add(p);

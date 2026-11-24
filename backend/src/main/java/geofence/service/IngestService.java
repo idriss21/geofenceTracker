@@ -7,6 +7,7 @@ import geofence.domain.AssetPosition;
 import geofence.domain.BatchResult;
 import geofence.domain.Report;
 import geofence.domain.ReportParser;
+import geofence.domain.SourceType;
 import geofence.domain.TrackPoint;
 import geofence.store.AlertStore;
 import geofence.store.AssetStore;
@@ -154,7 +155,8 @@ public class IngestService {
                 // Every accepted report appends a track point (late ones too).
                 assets.addTrack(assetId, new TrackPoint(
                         report.reportId(), report.observedAt(),
-                        report.lat(), report.lon(), report.source()));
+                        report.lat(), report.lon(), report.source(),
+                        SourceType.derive(report.source())));
 
                 // R2: current position = newest observedAt.
                 AssetPosition previous = running;
@@ -164,7 +166,8 @@ public class IngestService {
                     AssetPosition newPos = new AssetPosition(
                             assetId, report.reportId(), report.observedAt(),
                             report.lat(), report.lon(), report.kind(),
-                            report.speedKn(), report.headingDeg(), report.source());
+                            report.speedKn(), report.headingDeg(), report.source(),
+                            SourceType.derive(report.source()));
                     running = newPos;
                     lastNew = newPos;
 

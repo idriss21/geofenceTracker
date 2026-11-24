@@ -2,6 +2,7 @@ package geofence.store.jdbc;
 
 import geofence.domain.AssetPosition;
 import geofence.domain.Report;
+import geofence.domain.SourceType;
 import geofence.domain.TrackPoint;
 import geofence.store.AssetStore;
 import org.springframework.context.annotation.Profile;
@@ -244,7 +245,7 @@ public class JdbcAssetStore implements AssetStore {
     @Override
     public List<TrackPoint> track(String assetId) {
         return jdbc.query(
-                "SELECT report_id, observed_at, lat, lon, source FROM reports "
+                "SELECT report_id, observed_at, lat, lon, source, source_type FROM reports "
                         + "WHERE asset_id = :assetId "
                         + "ORDER BY observed_at, report_id",
                 new MapSqlParameterSource("assetId", assetId),
@@ -278,16 +279,26 @@ public class JdbcAssetStore implements AssetStore {
                 rs.getString("kind"),
                 nullableDouble(rs, "speed_kn"),
                 nullableDouble(rs, "heading_deg"),
-                rs.getString("source"));
+                rs.getString("source"),
+                SourceType.derive(rs.getString("source")));
     }
 
     private static TrackPoint mapTrackPoint(ResultSet rs, int row) throws SQLException {
+        // coalesce(source_type, geofence_source_type(source)): the persisted
+        // column wins; for pre-backfill rows (source_type still NULL) fall back
+        // to the Java derivation so old rows are correct before AND after the
+        // backfill.
+        String persisted = rs.getString("source_type");
+        SourceType sourceType = persisted != null
+                ? SourceType.valueOf(persisted)
+                : SourceType.derive(rs.getString("source"));
         return new TrackPoint(
                 rs.getString("report_id"),
                 instant(rs.getTimestamp("observed_at")),
                 rs.getDouble("lat"),
                 rs.getDouble("lon"),
-                rs.getString("source"));
+                rs.getString("source"),
+                sourceType);
     }
 
     private static Double nullableDouble(ResultSet rs, String col) throws SQLException {
