@@ -50,3 +50,14 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
 }
+
+// The bundled `dev-users.json` fixture is a LOCAL-DEV/TEST convenience only.
+// Real user credentials are a deploy-time secret mounted read-only via
+// `USERS_FILE` (see deploy/compose.yml) and must never be baked into an image
+// or committed to the repo. Excluding it from the boot fat-jar means the
+// production image ships with NO users file; running it without `USERS_FILE`
+// fails fast (UsersFileLoader throws). Local `bootRun` and `test` still
+// resolve it from `src/main/resources` on the (non-packaged) classpath.
+bootJar {
+    exclude '**/dev-users.json'
+}

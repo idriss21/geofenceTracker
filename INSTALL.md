@@ -20,6 +20,14 @@ SHA256SUMS       sha256 of every other file
 
 Run from the directory that holds the three bundle files.
 
+> **Images.** The image store must already contain `geofence-backend:1.1.0`
+> and `geofence-console:1.1.0` (plus the pinned base images). `images.tar.gz`
+> carries the app images for the versions in use; if your bundle was produced
+> by `scripts/build-bundle.sh` it ships the 1.0.0 app images, so build/load the
+> 1.1.0 images on a connected host first — `scripts/migrate-to-v1.1.0.sh` builds
+> them from git tag `v1.1.0` (or ship a 1.1.0 patch bundle and `docker load`
+> it) — then run the steps below.
+
 ```sh
 # 1) Verify the bundle.
 sha256sum -c SHA256SUMS
@@ -80,6 +88,12 @@ Matches `docs/CR-1.md` exactly. Keep steady load running in another terminal
 (e.g. `python3 replay.py --base-url http://<host>:8080 --speed 5`). Target:
 **zero failed requests**.
 
+> `scripts/migrate-to-v1.1.0.sh` automates this entire flow on a connected
+> host: it builds the 1.1.0 images from git tag `v1.1.0`, runs an isolated
+> smoke test against a throwaway stack, then performs steps 1–4 below and also
+> rolls the stateless console onto `geofence-console:1.1.0`. The commands below
+> are the manual, air-gapped equivalent.
+
 ```sh
 cd deploy
 
@@ -101,6 +115,9 @@ docker compose stop -t 30 backend1
 docker compose stop -t 30 backend2
 
 # 4) Run the backfill (resumable; prints progress + last seq). Watch it.
+#    backfill.sql creates the cr1_backfill procedure — it is NOT a Flyway
+#    migration — so load it once before the first CALL.
+docker compose exec -T db psql -U geofence -d geofence -f /ops/cr1/backfill.sql
 docker compose exec -T db psql -U geofence -d geofence -c "CALL cr1_backfill(0, 10000, 50);"
 # To resume from the last printed seq, e.g. 1234567:
 #   docker compose exec -T db psql -U geofence -d geofence -c "CALL cr1_backfill(1234567, 10000, 50);"

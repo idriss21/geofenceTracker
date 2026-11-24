@@ -36,10 +36,10 @@ dist/
 
 ## How to use
 
-### 1. Build + deploy + validate (connected build machine, one command)
+### 1. Build + deploy (connected build machine, one command)
 
 ```sh
-# from the repo root — needs docker buildx, git, tar, gzip, sha256sum, curl, python3
+# from the repo root — needs docker buildx, git, tar, gzip, sha256sum, curl
 scripts/build-bundle.sh /path/to/operator-users.json
 ```
 
@@ -56,11 +56,9 @@ execution:
 - **BUNDLE** — `docker save`s every image into `dist/images.tar.gz`, tars this
   tree + `INSTALL.md` + the priority-2 docs into `dist/deploy.tar.gz`, and writes
   `dist/SHA256SUMS`.
-- **DEPLOY** — clean slate (drops the images + any running stack so the only way
-  back is from the bundle), verifies `SHA256SUMS`, loads the bundle, starts
-  **1.0.0**, and asserts `/health` UP, a clean v1.0.0 schema (no `source_type`),
-  console served, login works, a replay reaches the API, and no foreign-host
-  calls were made.
+- **DEPLOY** — tears down any existing stack + DB volume for a clean schema,
+  places the operator secrets, brings up the **1.0.0** compose stack (using the
+  images just built), and waits for `/health` UP.
 
 > The repo must be a git repository with tag `v1.0.0`. `backend/Dockerfile` is
 > overlaid from the working tree (it was added after the tag);
