@@ -1,4 +1,3 @@
-import { URLSearchParams } from 'url';
 import { http, asPage, asItems } from './client';
 import type { Alert, AlertPage, AlertStatus, AuditEntry } from './types';
 

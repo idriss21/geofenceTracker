@@ -5,3 +5,8 @@
 /agent_prompt_geofence_system.md
 /backend/build/
 /backend/.gradle/
+
+# Air-gapped deployment: generated bundle + operator secrets are never committed.
+/dist/
+/deploy/secrets/
+/deploy/config/app.env
