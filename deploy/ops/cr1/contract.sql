@@ -1,40 +1,35 @@
--- deploy/ops/cr1/contract.sql — CR-1, Step 4: make source_type NOT NULL.
+-- cr1 contract: make source_type NOT NULL with no long table lock.
 --
--- Run AFTER the backfill (verify.sql shows zero NULL rows) AND after every
--- instance is on 1.1.0. Run by hand:
+-- Precondition (MUST be verified by verify.sql first):
+--   * zero rows with source_type IS NULL
+--   * every backend instance is on 1.1.0
 --
---   docker compose exec -T db psql -U "$DB_USER" -d "$DB_NAME" -f /ops/cr1/contract.sql
---
--- Preconditions (verify.sql must confirm):
---   * count(*) WHERE source_type IS NULL = 0   (backfill finished)
---   * every backend instance is 1.1.0          (no 1.0.0 writer left)
---
--- What it locks / for how long
---   Each statement takes only a brief relation lock; lock_timeout = 2s so a
---   statement that hits a live writer aborts instead of queueing, and can be
---   re-run.
---
+-- Method (each statement takes only a brief lock; lock_timeout guards it):
 --   1. ADD CONSTRAINT ... CHECK (source_type IS NOT NULL) NOT VALID
---      metadata-only (NOT VALID skips the scan); brief lock.
---   2. VALIDATE CONSTRAINT — scans all rows but does NOT block writes; the
---      check is enforced only for new writes during the scan.
---   3. ALTER COLUMN source_type SET NOT NULL — PostgreSQL reuses the validated
---      CHECK and skips the full scan; brief lock.
---   4. DROP the now-redundant CHECK; brief lock.
+--      -> metadata only, does NOT scan, does NOT block writes.
+--   2. VALIDATE CONSTRAINT
+--      -> scans the table but does NOT block writes.
+--   3. ALTER COLUMN source_type SET NOT NULL
+--      -> PostgreSQL skips the scan because a validated CHECK already proves it.
+--   4. DROP the now-redundant CHECK.
 --
--- How it is rolled back
---   ALTER TABLE reports ALTER COLUMN source_type DROP NOT NULL;
---   (the column stays; reads are unchanged.)
+-- Run:
+--   docker compose exec -T db psql -U geofence -d geofence -f /ops/cr1/contract.sql
+--
+-- Rollback (only if NOT NULL was NOT yet applied): drop the constraint and
+-- keep the column nullable. Once SET NOT NULL is applied, rolling back means
+-- redeploying 1.0.0 (which tolerates a nullable column) — see docs/CR-1.md.
+
 SET lock_timeout = '2s';
 
 ALTER TABLE reports
-    ADD CONSTRAINT reports_source_type_nn CHECK (source_type IS NOT NULL) NOT VALID;
+    ADD CONSTRAINT reports_source_type_nn
+        CHECK (source_type IS NOT NULL) NOT VALID;
 
-SET lock_timeout = '2s';
-ALTER TABLE reports VALIDATE CONSTRAINT reports_source_type_nn;
+VALIDATE CONSTRAINT reports_source_type_nn ON reports;
 
-SET lock_timeout = '2s';
 ALTER TABLE reports ALTER COLUMN source_type SET NOT NULL;
 
-SET lock_timeout = '2s';
 ALTER TABLE reports DROP CONSTRAINT reports_source_type_nn;
+
+\echo 'contract.sql: source_type is now NOT NULL; redundant CHECK dropped.'

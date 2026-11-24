@@ -1,91 +1,82 @@
--- deploy/ops/cr1/backfill.sql — CR-1, Step 3: fill source_type on existing rows.
+-- cr1 backfill: resumable, throttled PL/pgSQL procedure.
 --
--- Run AFTER every instance has been upgraded to 1.1.0 (Step 2) and BEFORE
--- contract.sql (Step 4). Run by hand, never at startup:
+-- Fills source_type for existing rows (the BEFORE INSERT trigger set in §4.4
+-- Step 1 covers new rows). Updates in batches keyed by the monotonic `seq`,
+-- commits after each batch, sleeps between batches, reports progress, and is
+-- safe to run twice (WHERE source_type IS NULL skips already-filled rows).
 --
---   docker compose exec -T db psql -U "$DB_USER" -d "$DB_NAME" -f /ops/cr1/backfill.sql
---   -- then start it:
---   docker compose exec -T db psql -U "$DB_USER" -d "$DB_NAME" \
---       -c "CALL cr1_backfill(0, 10000, 50);"
+-- Run:
+--   docker compose exec -T db psql -U geofence -d geofence -f /ops/cr1/backfill.sql
+--   docker compose exec -T db psql -U geofence -d geofence -c "CALL cr1_backfill(0, 10000, 50);"
 --
--- What it locks / for how long
---   Each batch is a single UPDATE ... WHERE seq > last AND seq <= next AND
---   source_type IS NULL. It takes a row-level lock only on the rows it touches
---   (those still NULL in that seq window); it does not lock the whole table.
---   lock_timeout is set to 5s so a batch that collides with a live writer aborts
---   instead of queueing; the procedure commits after each batch, so a failed
---   batch is simply retried by the next window (source_type IS NULL re-filters).
+-- Resume from the last printed seq (e.g. 1234567):
+--   docker compose exec -T db psql -U geofence -d geofence -c "CALL cr1_backfill(1234567, 10000, 50);"
 --
--- How it is verified
---   verify.sql: SELECT count(*) ... WHERE source_type IS NULL must reach 0.
---
--- How it is rolled back
---   UPDATE reports SET source_type = NULL WHERE seq BETWEEN ...; (or simply
---   leave the column NULL and re-run — the read side coalesces to the derived
---   value, so reads stay correct even mid-backfill).
---
--- Resumable / safe to run twice
---   Pass the last printed `seq` as from_seq to resume. Running it twice from 0
---   is harmless: source_type IS NULL skips already-filled rows.
---
--- Expected duration / side effects
---   ~500M rows at ~20k rows/s ≈ 7 hours. Each batch writes WAL proportional to
---   the rows updated, so expect heavy WAL / increased replication lag while it
---   runs; the inter-batch pause (pause_ms) and small batch (10k) keep that lag
---   bounded. Live traffic is unaffected: new rows get source_type from the
---   BEFORE INSERT trigger, and reads coalesce NULL → derived.
-SET lock_timeout = '5s';
+-- Expected duration: ~500M rows at ~20 000 rows/s ≈ 7 hours (see docs/CR-1.md).
+-- A short lock_timeout means a contended batch aborts that batch only; the
+-- procedure prints the failure and continues with the same window on retry.
 
 CREATE OR REPLACE PROCEDURE cr1_backfill(
-    from_seq   BIGINT  DEFAULT 0,
-    batch_size BIGINT  DEFAULT 10000,
-    pause_ms   INTEGER DEFAULT 50
+  p_from_seq   BIGINT DEFAULT 0,
+  p_batch_size INTEGER DEFAULT 10000,
+  p_pause_ms   INTEGER DEFAULT 50
 ) LANGUAGE plpgsql AS $$
 DECLARE
-    last_seq BIGINT := from_seq;
-    max_seq  BIGINT;
-    next_seq BIGINT;
-    updated  BIGINT;
-    total    BIGINT := 0;
+v_last      BIGINT := p_from_seq;
+  v_max_seq   BIGINT;
+  v_upper     BIGINT;
+  v_updated   INTEGER;
+  v_lockwaits INTEGER;
+  v_batch_ms  NUMERIC;
+  v_done      BIGINT := 0;
 BEGIN
-    SELECT COALESCE(MAX(seq), 0) INTO max_seq FROM reports;
-    IF max_seq = 0 THEN
-        RAISE NOTICE 'reports is empty — nothing to backfill';
-        RETURN;
-    END IF;
+  SET lock_timeout = '2s';
 
-    RAISE NOTICE 'cr1_backfill: start from_seq=%, batch=%, max_seq=%',
-        from_seq, batch_size, max_seq;
+  LOOP
+SELECT max(seq) INTO v_max_seq FROM reports;
+EXIT WHEN v_max_seq IS NULL OR v_last >= v_max_seq;
 
-    WHILE last_seq < max_seq LOOP
-        next_seq := last_seq + batch_size;
+    v_upper := least(v_last + p_batch_size, v_max_seq);
 
-        UPDATE reports
-           SET source_type = geofence_source_type(source)
-         WHERE seq > last_seq
-           AND seq <= next_seq
-           AND source_type IS NULL;
+BEGIN
+WITH upd AS (
+UPDATE reports
+SET source_type = CASE
+                      WHEN source IS NULL        THEN 'UNKNOWN'
+                      WHEN source LIKE 'SAT%'    THEN 'SATELLITE'
+                      WHEN source LIKE 'GND%'    THEN 'GROUND'
+                      WHEN source LIKE 'MOB%'    THEN 'MOBILE'
+                      ELSE 'UNKNOWN'
+    END
+WHERE seq > v_last AND seq <= v_upper AND source_type IS NULL
+    RETURNING 1
+      )
+SELECT count(*) INTO v_updated FROM upd;
 
-        GET DIAGNOSTICS updated = ROW_COUNT;
-        total := total + updated;
+v_done := v_done + v_updated;
+      v_last := v_upper;
+EXCEPTION WHEN lock_not_available THEN
+      RAISE NOTICE 'cr1_backfill: lock timeout at seq<=%, retrying same window', v_upper;
+CONTINUE;
+END;
 
-        RAISE NOTICE 'window seq %..%: updated=% (running total=%)',
-            last_seq, next_seq, updated, total;
+SELECT count(*) INTO v_lockwaits
+FROM pg_stat_activity
+WHERE wait_event_type = 'Lock';
 
-        COMMIT;
-        PERFORM pg_sleep(pause_ms / 1000.0);
+v_batch_ms := extract(epoch FROM (clock_timestamp() - transaction_timestamp())) * 1000;
 
-        last_seq := next_seq;
-    END LOOP;
+    RAISE NOTICE 'cr1_backfill: up to seq %, batch=%, done=%, lockwaits=%, %.0f ms, pause % ms',
+      v_last, v_updated, v_done, v_lockwaits, v_batch_ms, p_pause_ms;
 
-    -- One final sweep for any rows inserted with NULL after max_seq was read
-    -- (should be none — the trigger fills new rows — but it makes the procedure
-    -- a true invariant: zero NULL rows on return).
-    UPDATE reports SET source_type = geofence_source_type(source)
-     WHERE source_type IS NULL;
-    GET DIAGNOSTICS updated = ROW_COUNT;
-    total := total + updated;
+COMMIT;
+PERFORM pg_sleep(p_pause_ms / 1000.0);
+END LOOP;
 
-    RAISE NOTICE 'cr1_backfill: complete, total updated=%', total;
+  RAISE NOTICE 'cr1_backfill: reached max seq %, done. Total filled=%.', v_last, v_done;
 END;
 $$;
+
+\echo 'Procedure cr1_backfill(from_seq, batch_size, pause_ms) created.'
+\echo 'Start:    CALL cr1_backfill(0, 10000, 50);'
+\echo 'Resume:   CALL cr1_backfill(<last-printed-seq>, 10000, 50);'

@@ -1,0 +1,199 @@
+# geofence — air-gapped Compose stack (single file).
+#
+# Services: db, backend1, backend2, lb, console.
+# Versions are chosen with variables so each backend instance can run a
+# different version during the 1.0.0 -> 1.1.0 rolling upgrade:
+#
+#   B1_VERSION=1.1.0 B2_VERSION=1.0.0 CONSOLE_VERSION=1.0.0 docker compose up -d
+#
+# Defaults target a fresh 1.1.0 install. Secrets are mounted read-only from
+# ./secrets (a git-ignored, operator-populated directory inside the bundle).
+# Nothing is pulled or built on the target: every image arrives in images.tar.gz.
+
+name: geofence
+
+services:
+
+  # -------------------------------------------------------------------------
+  # PostgreSQL 16 — schema authority via Flyway; named volume for durability.
+  # Runs as the image's non-root `postgres` user (uid 70 on alpine). The
+  # entrypoint chowns the volume on first init, then execs gosu postgres.
+  # -------------------------------------------------------------------------
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /run:size=8m,mode=1777
+      - /var/run/postgresql:size=16m,mode=1777
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpu_shares: 1024
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - max_connections=100
+    environment:
+      POSTGRES_DB: geofence
+      POSTGRES_USER: geofence
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+      # PGOPTIONS only carries SESSION-level params (work_mem). Postmaster-level
+      # params (shared_buffers, max_connections) cannot be set per-connection —
+      # doing so breaks initdb's temp-server setup psql with "cannot be changed
+      # without restarting" — so they are passed via `command:` above instead.
+      PGOPTIONS: "-c work_mem=8MB"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./ops/cr1:/ops/cr1:ro
+      - ./secrets/db_password:/run/secrets/db_password:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U geofence -d geofence -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  # -------------------------------------------------------------------------
+  # Backend instance 1 — Spring Boot on :8080 inside the container.
+  # Metrics on :9090 are intentionally NOT published (not routed by the LB).
+  # -------------------------------------------------------------------------
+  backend1:
+    image: geofence-backend:${B1_VERSION:-1.1.0}
+    restart: unless-stopped
+    read_only: true
+    user: "1001:1001"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    cpu_shares: 512
+    env_file:
+      - config/app.env
+    environment:
+      INSTANCE_ID: backend1
+      JAVA_OPTS: "-Xms512m -Xmx512m -XX:+UseG1GC -XX:MaxGCPauseMillis=100"
+      # Secret paths — the files are mounted read-only below; the backend
+      # entrypoint reads DB_PASSWORD_FILE into DB_PASSWORD for the Spring
+      # datasource, and the app reads JWT_SECRET_FILE / USERS_FILE directly
+      # (see application.yml). No secret values ever land in env or image.
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      USERS_FILE: /run/secrets/users.json
+    volumes:
+      - ./secrets/db_password:/run/secrets/db_password:ro
+      - ./secrets/jwt_secret:/run/secrets/jwt_secret:ro
+      - ./secrets/users.json:/run/secrets/users.json:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 25s
+    stop_grace_period: 30s
+
+  # -------------------------------------------------------------------------
+  # Backend instance 2 — identical to backend1 except INSTANCE_ID and version.
+  # -------------------------------------------------------------------------
+  backend2:
+    image: geofence-backend:${B2_VERSION:-1.1.0}
+    restart: unless-stopped
+    read_only: true
+    user: "1001:1001"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    cpu_shares: 512
+    env_file:
+      - config/app.env
+    environment:
+      INSTANCE_ID: backend2
+      JAVA_OPTS: "-Xms512m -Xmx512m -XX:+UseG1GC -XX:MaxGCPauseMillis=100"
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      USERS_FILE: /run/secrets/users.json
+    volumes:
+      - ./secrets/db_password:/run/secrets/db_password:ro
+      - ./secrets/jwt_secret:/run/secrets/jwt_secret:ro
+      - ./secrets/users.json:/run/secrets/users.json:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 25s
+    stop_grace_period: 30s
+
+  # -------------------------------------------------------------------------
+  # HAProxy 2.8 — public entry on host :8080. Routes /api/ and /health to the
+  # backend pool, the stream path to the same pool with a long tunnel timeout,
+  # and everything else to the console. Non-root, 64 MB.
+  # -------------------------------------------------------------------------
+  lb:
+    image: haproxy:2.8-alpine
+    restart: unless-stopped
+    user: "99:99"
+    read_only: true
+    tmpfs:
+      - /run:size=16m,mode=1777
+      - /var/lib/haproxy:size=16m,mode=1777
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    cpu_shares: 256
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      backend1:
+        condition: service_healthy
+      backend2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+  # -------------------------------------------------------------------------
+  # Console — nginx-unprivileged static server on :8080 (uid 101). 64 MB.
+  # -------------------------------------------------------------------------
+  console:
+    image: geofence-console:${CONSOLE_VERSION:-1.1.0}
+    restart: unless-stopped
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/cache/nginx:size=16m,mode=1777
+      - /var/run:size=16m,mode=1777
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    cpu_shares: 256
+    env_file:
+      - config/app.env
+    depends_on:
+      backend1:
+        condition: service_healthy
+      backend2:
+        condition: service_healthy
+
+volumes:
+  db-data:
+    name: geofence-db-data
