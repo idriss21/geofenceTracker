@@ -4,11 +4,18 @@
 # in the build stage; the runtime image is a JRE-only Alpine image with a
 # non-root user and wget (busybox) for the container healthcheck.
 #
-# Build for the target arch (the air-gapped host is x86_64):
-#   docker buildx build --platform linux/amd64 -t geofence-backend:1.1.0 backend/
+# Both stages default to linux/amd64 (the air-gapped host is x86_64), so the
+# image is ALWAYS amd64 no matter how it is built — `docker buildx build`,
+# `docker build`, or `docker compose build` — even on an Apple Silicon laptop.
+# The build stage platform is overridable via --build-arg BUILD_PLATFORM for
+# native-speed Gradle on an arm64 builder (the fat JAR is arch-independent and
+# copies cleanly into the amd64 runtime stage). A plain:
+#   docker build -t geofence-backend:1.1.0 backend/
+# now yields a linux/amd64 image without an explicit --platform.
 
-# ---- build stage ----
-FROM eclipse-temurin:21-jdk-alpine AS build
+# ---- build stage (defaults to linux/amd64; override for native speed) ----
+ARG BUILD_PLATFORM=linux/amd64
+FROM --platform=$BUILD_PLATFORM eclipse-temurin:21-jdk-alpine AS build
 WORKDIR /build
 # Copy the Gradle wrapper and manifests first for layer caching.
 COPY gradle/ ./gradle/
@@ -20,8 +27,8 @@ RUN ./gradlew --no-daemon dependencies || true
 COPY src/ ./src/
 RUN ./gradlew --no-daemon bootJar -x test
 
-# ---- runtime stage: JRE-only, non-root ----
-FROM eclipse-temurin:21-jre-alpine
+# ---- runtime stage: JRE-only, non-root, pinned to linux/amd64 ----
+FROM --platform=linux/amd64 eclipse-temurin:21-jre-alpine
 # wget is present via busybox in alpine (used by the Compose healthcheck).
 RUN addgroup -S app && adduser -S app -G app -h /app
 WORKDIR /app
