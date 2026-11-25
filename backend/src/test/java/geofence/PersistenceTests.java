@@ -2,8 +2,6 @@ package geofence;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import geofence.domain.SourceType;
-import geofence.domain.TrackPoint;
 import geofence.service.IngestCounter;
 import geofence.store.AlertStore;
 import geofence.store.AssetStore;
@@ -26,14 +24,8 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-import java.sql.Timestamp;
-import java.time.Instant;
 import java.util.List;
 
-import static geofence.domain.SourceType.GROUND;
-import static geofence.domain.SourceType.MOBILE;
-import static geofence.domain.SourceType.SATELLITE;
-import static geofence.domain.SourceType.UNKNOWN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -75,7 +67,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PersistenceTests {
 
     private static final ObjectMapper M = new ObjectMapper();
-    private static final String T0 = "2025-01-01T00:00:00Z";
     private static final String T1 = "2025-01-01T00:00:01Z";
     private static final String T2 = "2025-01-01T00:00:02Z";
     private static final String T3 = "2025-01-01T00:00:03Z";
@@ -123,13 +114,6 @@ class PersistenceTests {
         return "{\"reportId\":\"" + reportId + "\",\"assetId\":\"" + assetId
                 + "\",\"observedAt\":\"" + observedAt + "\",\"lat\":" + lat
                 + ",\"lon\":" + lon + "}";
-    }
-
-    /** One report line that also carries a {@code source} (for CR-1 source-type tests). */
-    private String line(String reportId, String assetId, String observedAt, double lat, double lon, String source) {
-        return "{\"reportId\":\"" + reportId + "\",\"assetId\":\"" + assetId
-                + "\",\"observedAt\":\"" + observedAt + "\",\"lat\":" + lat
-                + ",\"lon\":" + lon + ",\"source\":\"" + source + "\"}";
     }
 
     private long tableCount(String table) {
@@ -309,52 +293,5 @@ class PersistenceTests {
         assertThat(stats.get("assets").asInt()).isEqualTo(1);
         // Counters are in-memory only (logged, not persisted): there is no
         // stats_counters row to verify.
-    }
-
-    // ---- CR-1: source_type (V2 migration + trigger + read fallback) --------
-
-    @Test
-    void cr1_sourceType_derivedByTriggerAndReadFallback() throws Exception {
-        postBatch(
-                line("src-1", "ASSET-SRC", T1, 0, 0, "SAT-IRIDIUM-1") + "\n"
-                        + line("src-2", "ASSET-SRC", T2, 0, 0, "GND-RADAR-7") + "\n"
-                        + line("src-3", "ASSET-SRC", T3, 0, 0, "MOB-APP-2") + "\n"
-                        + line("src-4", "ASSET-SRC", T0, 0, 0)); // no source -> UNKNOWN
-
-        // V2 added the column; the BEFORE INSERT trigger populated source_type
-        // on every row from `source` (oldest first: T0, T1, T2, T3).
-        assertThat(jdbc.queryForList(
-                "SELECT source_type FROM reports WHERE asset_id = 'ASSET-SRC' "
-                        + "ORDER BY observed_at, report_id",
-                String.class))
-                .containsExactly("UNKNOWN", "SATELLITE", "GROUND", "MOBILE");
-
-        // The track read surfaces sourceType on every point (coalesce: column wins).
-        List<TrackPoint> track = assetStore.track("ASSET-SRC");
-        assertThat(track).hasSize(4);
-        assertThat(track.get(0).sourceType()).isEqualTo(UNKNOWN);
-        assertThat(track.get(1).sourceType()).isEqualTo(SATELLITE);
-        assertThat(track.get(2).sourceType()).isEqualTo(GROUND);
-        assertThat(track.get(3).sourceType()).isEqualTo(MOBILE);
-
-        // Simulate a pre-backfill row whose source_type is still NULL: disable the
-        // trigger, insert a row with an explicit NULL source_type, re-enable. The
-        // read-side coalesce fallback must still derive the source type from
-        // `source` so old rows are correct before AND after the backfill.
-        jdbc.execute("ALTER TABLE reports DISABLE TRIGGER reports_before_insert_source_type");
-        jdbc.update("INSERT INTO reports (report_id, asset_id, observed_at, lat, lon, source, source_type) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                "src-old", "ASSET-SRC", Timestamp.from(Instant.parse("2024-12-31T23:59:59Z")),
-                1.0, 1.0, "SAT-LEGACY", null);
-        jdbc.execute("ALTER TABLE reports ENABLE TRIGGER reports_before_insert_source_type");
-
-        // The legacy row's source_type column is NULL in the database...
-        assertThat(jdbc.queryForObject(
-                "SELECT source_type FROM reports WHERE report_id = 'src-old'", String.class))
-                .isNull();
-        // ...but the read derives SATELLITE from its `source`.
-        TrackPoint legacy = assetStore.track("ASSET-SRC").stream()
-                .filter(p -> p.reportId().equals("src-old")).findFirst().orElseThrow();
-        assertThat(legacy.sourceType()).isEqualTo(SATELLITE);
     }
 }

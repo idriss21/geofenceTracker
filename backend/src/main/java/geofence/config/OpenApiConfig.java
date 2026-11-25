@@ -28,7 +28,7 @@ public class OpenApiConfig {
                 .info(new Info()
                         .title("Geofence Alerting System API")
                         .description("Role-based access control (INGEST, OPERATOR, SUPERVISOR) over HMAC JWT.")
-                        .version("1.1.0"))
+                        .version("1.0.0"))
                 .addSecurityItem(new SecurityRequirement().addList(BEARER_SCHEME))
                 .components(new Components()
                         .addSecuritySchemes(BEARER_SCHEME, new SecurityScheme()
