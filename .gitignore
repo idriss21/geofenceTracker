@@ -5,16 +5,7 @@
 /agent_prompt_geofence_system.md
 /backend/build/
 /backend/.gradle/
-
-# Air-gapped deployment: generated bundle + operator secrets are never committed.
 /dist/
 /deploy/secrets/
 /deploy/config/app.env
-
-# The users file is a deploy-time secret (passwords/tokens/keys must not be
-# committed, baked into an image, or written to logs). The bundled dev/test
-# fixture lives here for local `bootRun`/tests only; it is excluded from the
-# boot fat-jar (see backend/build.gradle `bootJar { exclude ... }`) so the
-# production image never ships a users file. Regenerate locally from
-# deploy/config/users.example.json or candidate-pack/seed-users.sample.json.
 /backend/src/main/resources/dev-users.json
