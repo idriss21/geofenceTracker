@@ -331,6 +331,10 @@ h3 {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* Hold the panel at its natural/bounded size so flex shrink can't crush it
+     to ~0 when the side column overflows with non-shrinkable siblings. Without
+     this the alert list collapses to 0 height and the panel "disappears". */
+  flex-shrink: 0;
   border-bottom: 1px solid var(--border);
   max-height: 55%;
 }
@@ -356,6 +360,10 @@ h3 {
   margin: 0;
   padding: 0;
   overflow-y: auto;
+  /* Fill the panel's remaining height and scroll inside it, instead of taking
+     its full content height and overflowing the (bounded) panel. */
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .alert-row {
