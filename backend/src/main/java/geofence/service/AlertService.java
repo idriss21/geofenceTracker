@@ -30,9 +30,11 @@ import java.time.Instant;
 public class AlertService {
 
     private final AlertStore store;
+    private final geofence.events.AlertEventPublisher events;
 
-    public AlertService(AlertStore store) {
+    public AlertService(AlertStore store, geofence.events.AlertEventPublisher events) {
         this.store = store;
+        this.events = events;
     }
 
     public java.util.List<Alert> list() {
@@ -53,7 +55,9 @@ public class AlertService {
         // Atomic OPEN -> CLAIMED compare-and-set: exactly one concurrent caller wins.
         if (store.claim(id, username, now) == 1) {
             store.appendAudit(id, new AuditEntry(now, username, "CLAIMED", "OPEN", "CLAIMED"));
-            return store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
+            Alert claimed = store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
+            events.publish(claimed);
+            return claimed;
         }
         // 0 rows: reload once and decide the precise failure.
         Alert a = store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
@@ -72,7 +76,9 @@ public class AlertService {
         // Atomic CLAIMED -> OPEN compare-and-set; owner or SUPERVISOR only.
         if (store.release(id, username, supervisor) == 1) {
             store.appendAudit(id, new AuditEntry(now, username, "RELEASED", "CLAIMED", "OPEN"));
-            return store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
+            Alert released = store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
+            events.publish(released);
+            return released;
         }
         Alert a = store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
         if (a.status() != AlertStatus.CLAIMED) {
@@ -88,7 +94,9 @@ public class AlertService {
         // Atomic CLAIMED -> RESOLVED compare-and-set; owner or SUPERVISOR only.
         if (store.resolve(id, username, supervisor, now, note) == 1) {
             store.appendAudit(id, new AuditEntry(now, username, "RESOLVED", "CLAIMED", "RESOLVED"));
-            return store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
+            Alert resolved = store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
+            events.publish(resolved);
+            return resolved;
         }
         Alert a = store.find(id).orElseThrow(() -> new ProblemException(ProblemCode.NOT_FOUND));
         if (a.status() == AlertStatus.RESOLVED) {

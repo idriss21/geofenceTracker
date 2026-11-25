@@ -3,6 +3,7 @@ package geofence.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import geofence.api.error.ProblemCode;
 import geofence.api.error.ProblemException;
+import geofence.domain.Alert;
 import geofence.domain.AssetPosition;
 import geofence.domain.BatchResult;
 import geofence.domain.Report;
@@ -74,14 +75,17 @@ public class IngestService {
     private final ZoneIndex zoneIndex;
     private final IngestCounter counters;
     private final ObjectMapper mapper;
+    private final geofence.events.AlertEventPublisher events;
 
     public IngestService(AssetStore assets, AlertStore alerts, ZoneIndex zoneIndex,
-                         IngestCounter counters, ObjectMapper mapper) {
+                         IngestCounter counters, ObjectMapper mapper,
+                         geofence.events.AlertEventPublisher events) {
         this.assets = assets;
         this.alerts = alerts;
         this.zoneIndex = zoneIndex;
         this.counters = counters;
         this.mapper = mapper;
+        this.events = events;
     }
 
     public BatchResult ingest(String body) {
@@ -192,7 +196,10 @@ public class IngestService {
         // unique index (ON CONFLICT) to suppress a duplicate open when an active
         // alert already exists, so re-entry while active opens nothing new.
         assets.setCurrentBatch(setCurrents);
-        alerts.openBatch(pendingOpens);
+        List<Alert> opened = alerts.openBatch(pendingOpens);
+        for (Alert a : opened) {
+            events.publish(a);
+        }
 
         int accepted = acceptedReports.size();
         counters.recordReceived(lines.size());

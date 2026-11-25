@@ -143,6 +143,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/assets/**").hasAnyRole("OPERATOR", "SUPERVISOR")
                         .requestMatchers("/api/v1/alerts/**").hasAnyRole("OPERATOR", "SUPERVISOR")
                         .requestMatchers("/api/v1/zones").hasAnyRole("OPERATOR", "SUPERVISOR")
+                        .requestMatchers("/api/v1/stream/**").hasAnyRole("OPERATOR", "SUPERVISOR")
                         .requestMatchers("/api/v1/**").authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(eh -> eh

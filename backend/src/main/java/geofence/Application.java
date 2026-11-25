@@ -6,6 +6,7 @@ import org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration;
 import org.springframework.boot.autoconfigure.sql.init.SqlInitializationAutoConfiguration;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * Geofence alerting system backend.
@@ -18,6 +19,7 @@ import org.springframework.boot.autoconfigure.sql.init.SqlInitializationAutoConf
  * {@code geofence.config.PersistenceConfig} and swaps in the JDBC-backed
  * stores, making the schema (Flyway V1) the authority for R1/R2/R3.
  */
+@EnableScheduling
 @SpringBootApplication(exclude = {
         DataSourceAutoConfiguration.class,
         DataSourceTransactionManagerAutoConfiguration.class,
