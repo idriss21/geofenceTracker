@@ -24,9 +24,19 @@ further images.
     tar xzf deploy.tar.gz && tar xzf images.tar.gz && sh load-images.sh
 
     # 3. secrets (the users file goes in deploy/secrets/users.json)
+    #    db_password : fixed deployment password ("geofence"). No length
+    #                  requirement; must be IDENTICAL across both backends and
+    #                  the db service, and unchanged across the v1.0.0 -> v1.1.0
+    #                  upgrade (the postgres volume keeps its password).
+    #    jwt_secret  : raw HS256 signing key, used verbatim (not base64-decoded),
+    #                  >= 32 bytes, no trailing newline, single line. Must be
+    #                  identical across both backends and unchanged across the
+    #                  v1.0.0 -> v1.1.0 upgrade.
+    #    jwt_secret uses only /dev/urandom + coreutils (tr, head); no openssl.
+    #    LC_ALL=C keeps tr byte-oriented (needed on BSD tr; harmless on GNU).
     mkdir -p deploy/secrets && \
-      printf 'CHANGE_ME' > deploy/secrets/db_password && \
-      printf 'CHANGE_ME' > deploy/secrets/jwt_secret && \
+      printf '%s' 'geofence' > deploy/secrets/db_password && \
+      LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48 > deploy/secrets/jwt_secret && \
       cp /path/to/operator/users.json deploy/secrets/users.json && \
       chmod 600 deploy/secrets/*
 
@@ -46,8 +56,17 @@ Wait for healthchecks (db -> backends -> lb):
     curl -s http://127.0.0.1:8080/health        # {"status":"UP"}
 
 The **users file** (the real operator file) is `deploy/secrets/users.json`, mounted
-read-only at runtime — never baked into an image. `db_password` and `jwt_secret`
-are single-line values in `deploy/secrets/`.
+read-only at runtime — never baked into an image. Its shape is shown in the shipped
+`deploy/config/users.example.json`: a JSON array of `{ "username", "role", "password" }`
+objects (roles: `INGEST`, `OPERATOR`, `SUPERVISOR`). Copy that file as a starting point
+and replace every `CHANGE_ME_AT_DEPLOY` password:
+
+    cp deploy/config/users.example.json deploy/secrets/users.json
+    # edit deploy/secrets/users.json -> set real per-user passwords
+
+`db_password` and `jwt_secret` are single-line, no-newline values in `deploy/secrets/`;
+both backends and the db service read the same files, so do not regenerate them on
+upgrade.
 
 ## (b) Start v1.0.0 on an empty database
 
