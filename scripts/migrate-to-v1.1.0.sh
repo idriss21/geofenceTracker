@@ -4,17 +4,14 @@
 # Drives the expand / migrate / backfill / contract upgrade described in
 # docs/CR-1.md and INSTALL.md part (c) against a RUNNING v1.0.0 Compose stack,
 # one backend instance at a time, with no downtime and no long table lock.
-# This script also OWNS the v1.1.0 images (build-bundle.sh ships only v1.0.0):
+# This script builds the v1.1.0 images if they are not already loaded
+# (build-bundle.sh builds both v1.0.0 and v1.1.0; this is a fallback):
 #
 #   0b. BUILD    build geofence-backend:1.1.0 + geofence-console:1.1.0 from the
 #                v1.1.0 git tag (linux/amd64) if they are not already loaded.
 #   0c. SMOKE    stand up an isolated throwaway backend:1.1.0 + postgres +
 #                console:1.1.0 and prove /health UP + Flyway V1+V2 (source_type
 #                column + trigger) BEFORE touching the live stack.
-#   0d. BUNDLE   write dist/v1.1.0/{images.tar.gz,deploy.tar.gz,SHA256SUMS} — the
-#                same air-gapped artifacts build-bundle.sh ships for v1.0.0 — so
-#                the target can `sh load-images.sh` the 1.1.0 images for the
-#                INSTALL.md "Update to v1.1.0" step.
 #   1. EXPAND    rolling-restart backend1 then backend2 onto
 #                geofence-backend:1.1.0. On the first 1.1.0 start, Flyway runs
 #                V2__source_type_expand.sql: an additive, metadata-only nullable
@@ -37,8 +34,8 @@
 #   * The stack is up with BOTH backends on geofence-backend:1.0.0.
 #   * geofence-backend:1.1.0 / geofence-console:1.1.0 are loaded locally, OR the
 #     repo (with the v1.1.0 git tag) + docker buildx are available so this script
-#     can build them from the tag (step 0b). build-bundle.sh ships only v1.0.0.
-#   * postgres:16-alpine is loaded locally (it ships in the v1.0.0 bundle) — the
+#     can build them from the tag (step 0b). build-bundle.sh ships both versions.
+#   * postgres:16-alpine is loaded locally (it ships in the bundle) — the
 #     step 0c smoke test stands up an ephemeral postgres from it.
 #   * deploy/secrets/ and deploy/config/app.env are in place.
 #
@@ -55,11 +52,9 @@ set -euo pipefail
 BATCH_SIZE="${BATCH_SIZE:-10000}"
 PAUSE_MS="${PAUSE_MS:-50}"
 HOST_PORT="${HOST_PORT:-8080}"
-DIST="${DIST:-dist/v1.1.0}"
 
 # Locate the deploy tree whether run from repo root or from deploy/.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 if [[ -f "$SCRIPT_DIR/../deploy/compose.yml" ]]; then
   DEPLOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)/deploy"
 elif [[ -f "$SCRIPT_DIR/deploy/compose.yml" ]]; then
@@ -92,13 +87,9 @@ require docker
 require git
 require curl
 require tar
-require gzip
-require sha256sum
-require sed
 
 ok()   { echo "  ok: $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
-slug() { printf '%s' "$1" | sed 's#[/:]#_#g'; }
 
 # wait_healthy <service> <max-seconds>
 wait_healthy() {
@@ -243,76 +234,6 @@ smoke_test_v1_1_0() {
   ok "v1.1.0 images passed offline smoke-test"
 }
 
-# Generate the v1.1.0 air-gapped bundle under $DIST/ (default dist/v1.1.0):
-# images.tar.gz, deploy.tar.gz, SHA256SUMS — the same artifacts build-bundle.sh
-# produces for v1.0.0, so the air-gapped target can `sh load-images.sh` the 1.1.0
-# images for the INSTALL.md "Update to v1.1.0" step. App images are already built
-# (0b) and smoked (0c); pinned base images are materialized as single-platform
-# linux/amd64 so `docker save` by ID works on Docker Desktop.
-bundle_v1_1_0() {
-  echo "== 0d. BUNDLE: v1.1.0 air-gapped bundle -> $DIST/ =="
-  local entries=( )
-  entries+=( "geofence-backend:1.1.0|geofence-backend:1.1.0" )
-  entries+=( "geofence-console:1.1.0|geofence-console:1.1.0" )
-
-  # Base images: materialize manifest-list bases as concrete single-platform
-  # images (linux/amd64) so `docker save` by ID works on Docker Desktop.
-  for base in postgres:16-alpine haproxy:2.8-alpine; do
-    local s derived bctx
-    s="$(slug "$base")"
-    derived="geofence-base:$s"
-    if ! docker image inspect "$derived" >/dev/null 2>&1; then
-      bctx="$STAGE/base-$s"
-      mkdir -p "$bctx"
-      printf 'FROM %s\n' "$base" > "$bctx/Dockerfile"
-      echo "    $base -> $derived (linux/amd64)"
-      docker buildx build --platform linux/amd64 --load -t "$derived" "$bctx"
-    fi
-    entries+=( "$derived|$base" )   # re-tag back to the original base tag on load
-  done
-
-  # Save each image by ID into its own tar; record "<id> <final-tag>" for retag.
-  local img_dir="$STAGE/images"
-  mkdir -p "$img_dir"
-  : > "$STAGE/retag.list"
-  local entry ref tag id
-  for entry in "${entries[@]}"; do
-    ref="${entry%%|*}"; tag="${entry##*|}"
-    id="$(docker image inspect -f '{{.Id}}' "$ref")"
-    echo "    docker save $tag ($id) -> images/$(slug "$tag").tar"
-    docker save "$id" -o "$img_dir/$(slug "$tag").tar"
-    printf '%s %s\n' "$id" "$tag" >> "$STAGE/retag.list"
-  done
-
-  # Generate load-images.sh: docker load each tar, then re-apply repo:tag.
-  {
-    echo '#!/bin/sh'
-    echo '# Auto-generated by scripts/migrate-to-v1.1.0.sh — load every image tar'
-    echo '# and re-apply the original repo:tag for each.'
-    echo 'set -e'
-    echo 'cd "$(dirname "$0")"'
-    echo 'for f in images/*.tar; do docker load -i "$f"; done'
-    while IFS=' ' read -r rid rtag; do
-      printf 'docker tag %s %s\n' "$rid" "$rtag"
-    done < "$STAGE/retag.list"
-    echo 'echo "all images loaded and tagged."'
-  } > "$STAGE/load-images.sh"
-  chmod +x "$STAGE/load-images.sh"
-
-  mkdir -p "$REPO/$DIST"
-  echo "    images/ + load-images.sh -> $DIST/images.tar.gz"
-  tar -czf "$REPO/$DIST/images.tar.gz" -C "$STAGE" load-images.sh images
-  echo "    deploy tree + INSTALL.md + docs -> $DIST/deploy.tar.gz"
-  tar -czf "$REPO/$DIST/deploy.tar.gz" \
-    --exclude='deploy/secrets' --exclude='deploy/config/app.env' \
-    -C "$REPO" deploy INSTALL.md \
-    docs/CR-1.md docs/RUNBOOK.md docs/AIRGAP-BUILD.md
-  echo "    writing SHA256SUMS"
-  ( cd "$REPO/$DIST" && sha256sum images.tar.gz deploy.tar.gz > SHA256SUMS )
-  ( cd "$REPO/$DIST" && ls -lh images.tar.gz deploy.tar.gz SHA256SUMS && cat SHA256SUMS )
-  ok "v1.1.0 bundle assembled in $DIST/"
-}
-
 echo "== migrate-to-v1.1.0: CR-1 rolling upgrade (source_type) =="
 
 # ---- 0. Pre-checks --------------------------------------------------------
@@ -358,13 +279,6 @@ ensure_v1_1_0_images
 # Validate the (freshly built) v1.1.0 images in an isolated throwaway env
 # BEFORE the live rolling upgrade touches the v1.0.0 stack.
 smoke_test_v1_1_0
-
-# ---- 0d. BUNDLE the v1.1.0 air-gapped artifacts ---------------------------
-# Produce dist/v1.1.0/{images.tar.gz,deploy.tar.gz,SHA256SUMS} — the same
-# artifacts build-bundle.sh ships for v1.0.0 — so the air-gapped "Update to
-# v1.1.0" command has a 1.1.0 images.tar.gz to load. Inputs: the app images
-# (0b) + base images already in the local store.
-bundle_v1_1_0
 
 # ---- 1. EXPAND : rolling-restart onto 1.1.0 -------------------------------
 if [[ "$RESUME_EXPAND" == "0" ]]; then

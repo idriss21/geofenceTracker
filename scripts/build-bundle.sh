@@ -1,27 +1,30 @@
 #!/usr/bin/env bash
-# build-bundle.sh — build the v1.0.0 images from the v1.0.0 git tag, package an
-# air-gapped bundle into dist/, then deploy the stack on Docker — all in one
-# execution.
+# build-bundle.sh — build the v1.0.0 AND v1.1.0 images from their git tags,
+# package ONE air-gapped bundle into dist/ (every image for both versions, the
+# compose file, config templates, INSTALL.md, docs), then deploy the v1.0.0
+# stack on Docker for a local smoke — all in one execution.
 #
 # Flow (top to bottom):
-#   0. PRE-FLIGHT  validate the operator users file exists + tools + git tag.
-#                  The users file is REQUIRED and checked FIRST, before any work.
-#   1. BUILD       geofence-backend:1.0.0 + geofence-console:1.0.0 for
-#                  linux/amd64 from git tag v1.0.0 (via `git archive`, not the
-#                  working tree), plus the pinned base images materialized as
+#   0. PRE-FLIGHT  validate the operator users file exists + tools + BOTH git
+#                  tags (v1.0.0, v1.1.0). The users file is REQUIRED and checked
+#                  FIRST, before any work.
+#   1. BUILD       geofence-backend/console:1.0.0 + :1.1.0 for linux/amd64 from
+#                  git tags v1.0.0 / v1.1.0 (via `git archive`, not the working
+#                  tree), plus the pinned base images materialized as
 #                  single-platform images. All are --load-ed into Docker.
-#   2. BUNDLE      docker save every image into dist/images.tar.gz, tar the
-#                  deploy tree + docs into dist/deploy.tar.gz, write SHA256SUMS.
+#   2. BUNDLE      docker save every image (6 total) into dist/images.tar.gz,
+#                  tar the deploy tree + docs into dist/deploy.tar.gz, write
+#                  SHA256SUMS. One bundle carries both versions, so the target
+#                  can start v1.0.0 and roll to v1.1.0 with nothing built/pulled.
 #   3. DEPLOY      tear down any existing stack (+ DB volume) for a clean
 #                  schema, place secrets, bring up the v1.0.0 compose stack,
 #                  and wait for /health UP.
 #
-# The v1.1.0 upgrade is NOT part of this script — scripts/migrate-to-v1.1.0.sh
-# owns building the 1.1.0 images and the zero-downtime rolling upgrade.
+# scripts/migrate-to-v1.1.0.sh owns the live zero-downtime rolling upgrade
+# (1.0.0 -> 1.1.0); it reuses the 1.1.0 images this script already built/loaded.
 #
-# backend/Dockerfile was added after the v1.0.0 tag (deployment branch); it is
-# version-agnostic and overlaid from the working tree. console/Dockerfile ships
-# in the tag.
+# backend/Dockerfile is version-agnostic and overlaid from the working tree (it
+# carries the linux/amd64 platform pins). console/Dockerfile ships in each tag.
 #
 # Prereqs: docker with buildx, git, tar, gzip, sha256sum, sed, curl.
 #
@@ -56,16 +59,17 @@ fail()    { echo "FAIL: $*" >&2; exit 1; }
 require() { command -v "$1" >/dev/null 2>&1 || fail "missing required tool: $1"; }
 slug()    { printf '%s' "$1" | sed 's#[/:]#_#g'; }
 
-# build_image_from_tag <tag-path> <dockerfile-src|-> <image-tag>
-#   Extract <tag-path> from git tag v1.0.0 into a fresh context, optionally
-#   overlay a working-tree Dockerfile, build for linux/amd64, and --load it.
+# build_image_from_tag <tag-path> <dockerfile-src|-> <image-tag> [git-tag]
+#   Extract <tag-path> from the given git tag (default v1.0.0) into a fresh
+#   context, optionally overlay a working-tree Dockerfile, build for
+#   linux/amd64, and --load it.
 build_image_from_tag() {
-  local tag_path="$1" dockerfile_src="$2" image_tag="$3"
+  local tag_path="$1" dockerfile_src="$2" image_tag="$3" git_tag="${4:-v1.0.0}"
   local ctx="$STAGE/$(slug "$image_tag")"
   mkdir -p "$ctx"
-  git -C "$REPO" archive "v1.0.0:$tag_path" | tar -x -C "$ctx"
+  git -C "$REPO" archive "${git_tag}:${tag_path}" | tar -x -C "$ctx"
   [[ -z "$dockerfile_src" ]] || cp "$dockerfile_src" "$ctx/Dockerfile"
-  echo ">>   $image_tag  (from git tag v1.0.0:$tag_path)"
+  echo ">>   $image_tag  (from git tag ${git_tag}:$tag_path)"
   docker buildx build --platform linux/amd64 --load -t "$image_tag" "$ctx"
   ENTRIES+=( "$image_tag|$image_tag" )
 }
@@ -85,24 +89,30 @@ docker buildx inspect default >/dev/null 2>&1 || docker buildx create --use
 
 git -C "$REPO" rev-parse --verify --quiet "refs/tags/v1.0.0" >/dev/null \
   || fail "git tag v1.0.0 not found in $REPO"
+git -C "$REPO" rev-parse --verify --quiet "refs/tags/v1.1.0" >/dev/null \
+  || fail "git tag v1.1.0 not found in $REPO"
 
 echo ">> users file: $USERS_FILE"
-echo ">> repo:       $REPO  (v1.0.0 @ $(git -C "$REPO" rev-parse --short v1.0.0))"
+echo ">> repo:       $REPO  (v1.0.0 @ $(git -C "$REPO" rev-parse --short v1.0.0), v1.1.0 @ $(git -C "$REPO" rev-parse --short v1.1.0))"
 echo
 
 # ===========================================================================
-# 1. BUILD — v1.0.0 images from the v1.0.0 git tag
+# 1. BUILD — v1.0.0 + v1.1.0 images from their git tags
 # ===========================================================================
-echo ">> BUILD: v1.0.0 deployment images (pre-CR-1; no source_type migration)"
+echo ">> BUILD: deployment images for v1.0.0 and v1.1.0 (linux/amd64)"
 
-# backend: source from the tag, Dockerfile overlaid from the working tree
-# (it was added after the tag and is version-agnostic).
-build_image_from_tag "backend" "$REPO/backend/Dockerfile" "geofence-backend:1.0.0"
-# console: source + Dockerfile both come from the tag.
-build_image_from_tag "console" "" "geofence-console:1.0.0"
+# v1.0.0 app images (pre-CR-1; no source_type migration). backend: source from
+# the tag, Dockerfile overlaid from the working tree (version-agnostic, carries
+# the linux/amd64 platform pins). console: source + Dockerfile from the tag.
+build_image_from_tag "backend" "$REPO/backend/Dockerfile" "geofence-backend:1.0.0" "v1.0.0"
+build_image_from_tag "console" "" "geofence-console:1.0.0" "v1.0.0"
 
-# Base images: manifest-list bases must be materialized as concrete
-# single-platform images so `docker save` works on Docker Desktop.
+# v1.1.0 app images (CR-1: source_type column + BEFORE INSERT trigger; Flyway V2).
+build_image_from_tag "backend" "$REPO/backend/Dockerfile" "geofence-backend:1.1.0" "v1.1.0"
+build_image_from_tag "console" "" "geofence-console:1.1.0" "v1.1.0"
+
+# Base images (shared by both versions): manifest-list bases must be materialized
+# as concrete single-platform images so `docker save` works on Docker Desktop.
 echo ">>   base images -> single-platform (linux/amd64)"
 for base in postgres:16-alpine haproxy:2.8-alpine; do
   s="$(slug "$base")"
@@ -114,7 +124,7 @@ for base in postgres:16-alpine haproxy:2.8-alpine; do
   docker buildx build --platform linux/amd64 --load -t "$derived" "$ctx"
   ENTRIES+=( "$derived|$base" )   # re-tag back to the original base tag on load
 done
-ok "images built + loaded into Docker"
+ok "images built + loaded into Docker (${#ENTRIES[@]} total: 2 base + backend/console for v1.0.0 + v1.1.0)"
 echo
 
 # ===========================================================================
@@ -157,9 +167,11 @@ tar -czf "$REPO/$DIST/deploy.tar.gz" \
   --exclude='deploy/secrets' --exclude='deploy/config/app.env' \
   -C "$REPO" deploy INSTALL.md \
   docs/CR-1.md docs/RUNBOOK.md docs/AIRGAP-BUILD.md
+echo ">>   INSTALL.md -> $DIST/INSTALL.md (top-level delivery doc)"
+cp "$REPO/INSTALL.md" "$REPO/$DIST/INSTALL.md"
 echo ">>   writing SHA256SUMS"
-( cd "$REPO/$DIST" && sha256sum images.tar.gz deploy.tar.gz > SHA256SUMS )
-( cd "$REPO/$DIST" && ls -lh images.tar.gz deploy.tar.gz SHA256SUMS && cat SHA256SUMS )
+( cd "$REPO/$DIST" && sha256sum INSTALL.md images.tar.gz deploy.tar.gz > SHA256SUMS )
+( cd "$REPO/$DIST" && ls -lh INSTALL.md images.tar.gz deploy.tar.gz SHA256SUMS && cat SHA256SUMS )
 ok "bundle assembled"
 echo
 
@@ -196,6 +208,6 @@ for i in $(seq 1 60); do
 done
 
 echo
-echo "== v1.0.0 BUILD + BUNDLE + DEPLOY DONE =="
-echo "    Stack is up on v1.0.0."
+echo "== BUILD + BUNDLE + DEPLOY DONE =="
+echo "    Stack is up on v1.0.0; bundle in $DIST/ carries images for BOTH versions."
 echo "    To upgrade to v1.1.0, run separately: scripts/migrate-to-v1.1.0.sh"
